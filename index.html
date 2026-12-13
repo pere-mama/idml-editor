@@ -245,6 +245,21 @@ body.pdfpane-on #pdfpane{display:block}
 #pdfpane canvas{display:block}
 #pdfmark{position:absolute;display:none;background:rgba(255,159,67,.28);border-radius:2px;pointer-events:none;mix-blend-mode:multiply}
 #stLine{color:var(--muted)}
+/* WYSIWYG sheet (page geometry from the PDF) */
+#editor.pgpaper{position:relative;box-sizing:content-box;max-width:none!important;padding:0!important;margin:24px auto 40vh!important;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.12),0 8px 30px rgba(0,0,0,.08);--ink:#161513}
+#editor.pgpaper .flow{color:#161513}
+#editor.pgpaper .fn.fnref{line-height:0;padding:0 1px}
+#editor.pgpaper .fn.fnref .mk{vertical-align:baseline;position:relative;top:-.5em;line-height:0}
+#editor.pgpaper .flow.root>.p,#editor.pgpaper .pgfns .p{padding-left:0!important;margin-left:0!important;margin-right:0!important;margin-bottom:0!important;text-indent:0!important;text-align:left!important;border:0!important;padding-top:0!important;padding-bottom:0!important;min-height:0}
+#editor.pgpaper .flow.root>.p{margin-top:0}
+#editor.pgpaper .ln{display:inline-block;height:0;vertical-align:baseline}
+#editor.pgpaper .pgzone{display:none}
+#editor.pgpaper .pgfns{margin-top:0;padding-top:0}
+#editor.pgpaper .pgfn{display:block;margin:0;position:relative}
+#editor.pgpaper .pgfn .n{position:absolute;left:0;top:0;font-size:.62em;line-height:1;transform:translateY(.15em)}
+#editor.pgpaper .pgfn>div{font-size:inherit}
+#editor.pgpaper .pgabs{position:absolute;white-space:pre;color:#161513;font-family:"Minion Pro","Iowan Old Style",Georgia,serif;line-height:1;pointer-events:none}
+#editor.pgpaper .cmk::after{font-size:9px}
 #pdfcmt{position:absolute;display:none;border:2px solid #e8590c;border-radius:4px;box-shadow:0 0 0 3px rgba(232,89,12,.18);pointer-events:none}
 /* page editor: text | PDF page | comments, no left pane */
 .variant-page #left,.variant-page #tLeft{display:none!important}
@@ -256,6 +271,9 @@ body.pdfpane-on #pdfpane{display:block}
 .variant-page #pdfpane{order:2;width:auto;flex:1 1 30%;max-width:none;min-width:0}
 .variant-page #cmtpane{order:3;width:290px;flex:0 0 290px}
 .variant-page.pdfpane-on #cmtpane .cth{display:none}
+.variant-page #pdfpane{display:none!important}
+.zoomgrp{display:inline-flex;gap:4px}
+.zoomgrp .zl{min-width:64px}
 .variant-page #pdfpane .pw{margin:8px 10px 40px}
 @media (max-width:1100px){ .variant-page #split{flex-direction:column} .variant-page #cmtpane{flex:0 0 38%;width:auto;border-left:0;border-top:1px solid var(--line)} .variant-page #pdfpane{flex:1 1 30%;border-left:0;border-top:1px solid var(--line)} }
 .pgmode #editor{padding-top:28px}
@@ -263,8 +281,8 @@ body.pdfpane-on #pdfpane{display:block}
 ::highlight(cmt){background-color:rgba(255,206,0,.42)}
 ::highlight(cmtdel){background-color:rgba(230,60,40,.22);color:#b3261e;text-decoration:line-through}
 ::highlight(cmtact){background-color:rgba(255,128,0,.55)}
-.cmk{position:relative;display:inline-block;width:0;height:1em;vertical-align:baseline}
-.cmk::after{content:attr(data-n);position:absolute;left:1px;top:-.55em;min-width:1.25em;height:1.25em;padding:0 .2em;border-radius:.7em;background:#e8a600;color:#fff;font:600 10px/1.25em -apple-system,system-ui,sans-serif;text-align:center;font-style:normal;text-indent:0;letter-spacing:0;pointer-events:none}
+.cmk{position:relative;display:inline-block;width:0;height:0;vertical-align:baseline}
+.cmk::after{content:attr(data-n);position:absolute;left:1px;bottom:1.5em;min-width:1.25em;height:1.25em;padding:0 .2em;border-radius:.7em;background:#e8a600;color:#fff;font:600 10px/1.25em -apple-system,system-ui,sans-serif;text-align:center;font-style:normal;text-indent:0;letter-spacing:0;pointer-events:none}
 .cmk.t-StrikeOut::after{background:#d0402e}
 .cmk.t-Caret::after,.cmk.t-Text::after,.cmk.t-FreeText::after{background:#2f6fd6}
 .cmk.t-Ink::after{background:#7a4fc9}
@@ -1716,7 +1734,7 @@ async function loadPackage(name, buf, dirty) {
     const origPlain = plainOf(origRoot);
     stories.push({ path, id: root.getAttribute('Self'), doc, root, undo: [], redo: [], dirty: src !== orig, origParas: origPlain.split('\n'), order: stories.length });
   }
-  S.zip = zip; S.name = name; S.buf = buf; S.dm = dm; S.page = null; S.cur = null; R.flows = [];
+  S.zip = zip; S.name = name; S.buf = buf; S.dm = dm; S.fontNames = null; S.page = null; S.cur = null; R.flows = [];
   document.body.classList.remove('pgmode'); $('#pagebar').classList.remove('show');
   S.stories = stories; S.byId = new Map(stories.map(s => [s.id, s]));
   if (stylesF) loadStyles(parseXML(await stylesF.async('string')));
@@ -2377,6 +2395,8 @@ function enterPage(page, storyId) {
   $('#scroller').scrollTop = 0;
   renderPageBar();
   renderPdfPane();
+  if (PAGE_ONLY) applyViewZoom();
+  if (S.pdf && S.fontScan) { const pi = page.idx + (S.pdf.offset || 0); Promise.all([pdfFonts(pi), pdfFonts(pi + 1)]).then(() => { if ($('#editor').classList.contains('pdflines')) fitLines(); }); }
   $$('#pLayout .pg').forEach(r => r.classList.toggle('curpg', +r.dataset.pidx === page.idx));
   const first = R.flows[0].paras[S.page.startIdx];
   if (first) { setSel(S.page.startOff ? offPoint(first, paraSegs(first).segs, S.page.startOff, false) : startPoint(first)); }
@@ -2464,10 +2484,11 @@ function applyPageMask() {
   P.usedRows = null;
   applyPdfLines(i1, i2);
   renderFolios(P, host);
+  if (ed.classList.contains('pdflines')) fitLines();
 }
 // running heads / page number where they sit in the PDF (top or bottom margin, left / centre / right)
 function renderFolios(P, host) {
-  const items = []; let bx0, bx1;
+  const items = []; let bx0, bx1; P.folios = [];
   const rows = S.pdf && S.pdf.lines && P.mode === 'pdf' ? S.pdf.lines[P.page.idx + (S.pdf.offset || 0)] : null;
   if (rows && P.usedRows && P.usedRows.size) {
     const used = [...P.usedRows];
@@ -2476,7 +2497,7 @@ function renderFolios(P, host) {
     for (const r of rows) {
       if (P.usedRows.has(r) || !r.str.trim()) continue;
       const zone = r.y > maxY + r.h * 0.6 ? 'top' : r.y < minY - r.h * 0.6 ? 'bot' : null;
-      if (zone) items.push({ zone, text: r.str.trim(), y: -r.y, x0: r.x0, x1: r.x1 });
+      if (zone) items.push({ zone, text: r.str.trim(), y: -r.y, x0: r.x0, x1: r.x1, h: r.h });
     }
   } else {
     // no PDF lines: use the master page text frames
@@ -2498,6 +2519,7 @@ function renderFolios(P, host) {
     if (toks[toks.length - 1] === num) { it.text = num; it.x0 = it.x1 - (it.x1 - it.x0) * num.length / t.length; it.master = null; continue; }
     items.splice(i, 1);
   }
+  P.folios = items.filter(i => i.h != null);
   if (!items.length || !(bx1 > bx0)) return;
   const W = bx1 - bx0;
   const zoneEl = zone => {
@@ -2551,7 +2573,11 @@ function renderPageBar() {
     ...(true ? [...new Set(P.frames.map(f => f.story))].filter(id => id !== P.story.id).map(id => { const o = S.byId.get(id); return h('button', { class: 'btn mini', title: 'Other text on this page', onclick: () => enterPage(P.page, id) }, (o && o.snip ? o.snip.slice(0, 22) : id) + '\u2026'); }) : []),
     P.story !== (S.byId.get(mainStoryOn(P.page)) || P.story) ? h('button', { class: 'btn mini', onclick: () => enterPage(P.page) }, 'Main text') : null,
     S.pdf && S.pdf.annots && allComments().length ? h('button', { class: 'btn' + (S.cmtPane !== false ? ' on' : ''), onclick: toggleCmtPane, title: 'Comments from the PDF' }, 'Comments') : null,
-    S.pdf ? h('button', { class: 'btn' + (S.pdfPane ? ' on' : ''), onclick: togglePdfPane, title: 'Show the PDF page next to the text' }, 'PDF page') : null,
+    S.pdf && !PAGE_ONLY ? h('button', { class: 'btn' + (S.pdfPane ? ' on' : ''), onclick: togglePdfPane, title: 'Show the PDF page next to the text' }, 'PDF page') : null,
+    PAGE_ONLY ? h('span', { class: 'zoomgrp' },
+      h('button', { class: 'btn icon', title: 'Zoom out', onclick: () => setUZoom(-1) }, '\u2212'),
+      h('button', { class: 'btn zl', title: 'Back to 100 %', onclick: () => setUZoom(0) }, Math.round((S.uz || 1) * 100) + '%'),
+      h('button', { class: 'btn icon', title: 'Zoom in', onclick: () => setUZoom(1) }, '+')) : null,
     h('button', { class: 'btn' + (S.pdf ? '' : ' primary'), onclick: pickPdf, title: 'Load the PDF exported from this layout: exact page breaks and the same line breaks' }, S.pdf ? 'PDF: ' + S.pdf.name.slice(0, 18) : 'Load PDF\u2026'),
     PAGE_ONLY ? null : h('button', { class: 'btn', onclick: () => exitPage() }, 'Whole story'));
   bar.classList.add('show');
@@ -2679,18 +2705,176 @@ function hideRange(p, a, b) {
   }
   for (const k of els) k.classList.add('offt');
 }
+/* ------------------------------------------------- page geometry from the PDF (WYSIWYG) */
+// The page is drawn as a sheet with the PDF page's proportions; type sizes use the same scale (pt \u00d7 s),
+// every line starts at its PDF x position, is stretched/compressed to its PDF width, and paragraphs sit at their PDF baselines.
+function pdfGeometry() {
+  const P = S.page, ed = $('#editor');
+  if (!P || !S.pdf || P.mode !== 'pdf' || !S.pdf.boxes || !R.flows[0]) return false;
+  const pi = P.page.idx + (S.pdf.offset || 0), box = S.pdf.boxes[pi];
+  const host = R.flows[0].el;
+  if (!box || !host) return false;
+  const zm = ed.style.zoom; ed.style.zoom = '';
+  clearGeometry(true);
+  const vis = el => el && !el.closest('.off') && !el.closest('.offt');
+  const lns = [...ed.querySelectorAll('.ln')].filter(l => l._row && vis(l));
+  if (!lns.length) { ed.style.zoom = zm; return false; }
+  const W = box[2] - box[0], H = box[3] - box[1];
+  const avail = Math.max(320, $('#scroller').clientWidth - 48);
+  const s = Math.min(2.6, avail / W);
+  const body = lns.filter(l => host.contains(l));
+  const colX0 = Math.min(...body.map(l => l._row.x0)), colX1 = Math.max(...body.map(l => l._row.x1));
+  ed.classList.add('pgpaper');
+  ed.style.width = (W * s) + 'px'; ed.style.minHeight = (H * s) + 'px';
+  const fns = ed.querySelector('.pgfns');
+  for (const el of [host, fns]) {
+    if (!el) continue;
+    el.style.setProperty('--z', (s / 1.36).toFixed(4));
+    el.style.marginLeft = ((colX0 - box[0]) * s) + 'px';
+    el.style.width = ((colX1 - colX0) * s + 4) + 'px';
+  }
+  // line height per paragraph = the PDF baseline distance
+  const paras = new Map();
+  for (const l of lns) { const p = l.closest('.p'); if (!paras.has(p)) paras.set(p, []); paras.get(p).push(l); }
+  // type size per paragraph = the size the PDF was set in (when it differs from the IDML style)
+  for (const [p, ls] of paras) {
+    const hs = ls.map(l => l._row.h).sort((a, b) => a - b), ph = hs[hs.length >> 1];
+    const cur = parseFloat(getComputedStyle(p).fontSize);
+    if (!ph || !cur) continue;
+    const ratio = ph * s / cur;
+    if (Math.abs(ratio - 1) < 0.03 || ratio < 0.4 || ratio > 2.5) continue;
+    const kids = [...p.querySelectorAll('*')].filter(e => e.style.fontSize && !e.closest('.fn'));
+    const ks = kids.map(e => parseFloat(getComputedStyle(e).fontSize));
+    p.dataset.geofs0 = p.style.fontSize; p.style.fontSize = (cur * ratio) + 'px';
+    kids.forEach((e, i) => { e.dataset.geofs0 = e.style.fontSize; e.style.fontSize = (ks[i] * ratio) + 'px'; });
+  }
+  for (const [p, ls] of paras) {
+    const ys = ls.map(l => l._row.y), d = [];
+    for (let i = 1; i < ys.length; i++) if (ys[i - 1] - ys[i] > 0) d.push(ys[i - 1] - ys[i]);
+    d.sort((a, b) => a - b);
+    const lh = d.length ? d[0] : ls[0]._row.h * 1.2;
+    p.style.lineHeight = (lh * s) + 'px'; p.dataset.geo = '1';
+  }
+  const edR = () => ed.getBoundingClientRect();
+  // horizontal: each line starts where it starts in the PDF
+  let er = edR();
+  const xs = lns.map(l => l.getBoundingClientRect().left - er.left);
+  lns.forEach((l, i) => { const want = (l._row.x0 - box[0]) * s; l.style.width = Math.max(0, want - xs[i]) + 'px'; });
+  // width: each line as wide as in the PDF (word spacing per line)
+  for (const l of lns) justifyLine(l, (l._row.x1 - l._row.x0) * s);
+  // vertical: first line of every paragraph on its PDF baseline (in document order)
+  for (const [p, ls] of paras) {
+    const l = ls[0]; er = edR();
+    const want = (box[3] - l._row.y) * s, got = l.getBoundingClientRect().bottom - er.top;
+    const cur = parseFloat(p.style.marginTop) || 0;
+    if (Math.abs(want - got) > 0.3) p.style.marginTop = (cur + want - got) + 'px';
+    // following lines: push each one down onto its PDF baseline (line-height = the tightest spacing)
+    for (const k of ls.slice(1)) {
+      er = edR();
+      const wk = (box[3] - k._row.y) * s, gk = k.getBoundingClientRect().bottom - er.top;
+      if (wk - gk > 0.3) {
+        k.style.verticalAlign = 'top'; const top = k.getBoundingClientRect().top - er.top; k.style.verticalAlign = '';
+        k.style.height = (gk - top + (wk - gk)) + 'px';
+      }
+    }
+  }
+  // running heads / page number at their PDF position
+  ed.querySelectorAll('.pgabs').forEach(e => e.remove());
+  for (const it of P.folios || []) {
+    if (it.h == null) continue;
+    const d = h('div', { class: 'pgabs', contenteditable: 'false' }, it.text);
+    Object.assign(d.style, { left: ((it.x0 - box[0]) * s) + 'px', top: ((box[3] + it.y) * s - it.h * s * 0.82) + 'px', fontSize: (it.h * s) + 'px' });
+    ed.appendChild(d);
+  }
+  ed.style.zoom = zm;
+  if (P.cmts) paintComments();
+  return true;
+}
+function justifyLine(ln, target) {
+  const p = ln.closest('.p'); if (!p) return;
+  const texts = []; let hy = null;
+  const w = document.createTreeWalker(p, NodeFilter.SHOW_ALL);
+  w.currentNode = ln;
+  let n;
+  while ((n = w.nextNode())) {
+    if (n.nodeType === 1) {
+      if (n.nodeName === 'BR' && n.classList.contains('pl')) break;
+      if (n.classList.contains('ln')) break;
+      if (n.classList.contains('hy')) hy = n;
+      continue;
+    }
+    if (n.nodeType === 3 && n.data && !n.parentNode.closest('.offt,[data-lid],.v,.cmk')) texts.push(n);
+  }
+  if (!texts.length) return;
+  // natural width up to the last visible character
+  let last = texts.length - 1;
+  while (last >= 0 && !/\S/.test(texts[last].data)) last--;
+  if (last < 0) return;
+  const lt = texts[last], endOff = lt.data.replace(/\s+$/, '').length;
+  const r = document.createRange(); r.setStart(texts[0], 0); r.setEnd(lt, endOff);
+  let nat = r.getBoundingClientRect().width;
+  if (hy) nat += hy.getBoundingClientRect().width;
+  let spaces = 0;
+  for (let i = 0; i <= last; i++) { const t = i === last ? texts[i].data.slice(0, endOff) : texts[i].data; spaces += (t.match(/ /g) || []).length; }
+  if (!spaces) return;
+  const fs = parseFloat(getComputedStyle(texts[0].parentNode).fontSize) || 12;
+  let ws = (target - nat) / spaces;
+  if (!isFinite(ws) || Math.abs(ws) < 0.05) return;
+  ws = Math.max(-0.3 * fs, Math.min(1.2 * fs, ws));
+  for (let i = 0; i <= last; i++) {
+    const t = texts[i]; const sp = h('span', { class: 'jl' }); sp.style.wordSpacing = ws.toFixed(2) + 'px';
+    t.parentNode.insertBefore(sp, t); sp.appendChild(t);
+  }
+}
+// fonts registered from the PDF arrive asynchronously and change the metrics: lay the page out again
+let geoFontT = 0;
+if (document.fonts && document.fonts.addEventListener) document.fonts.addEventListener('loadingdone', () => {
+  geoRefit();
+});
+function clearGeometry(keepPaper) {
+  const ed = $('#editor');
+  for (const sp of $$('#editor span.jl')) { const par = sp.parentNode; while (sp.firstChild) par.insertBefore(sp.firstChild, sp); sp.remove(); par.normalize(); }
+  for (const p of $$('#editor .p[data-geo], #editor .p')) { if (p.style.marginTop || p.dataset.geo) { p.style.marginTop = ''; p.style.lineHeight = ''; delete p.dataset.geo; } }
+  for (const l of $$('#editor .ln')) { l.style.width = ''; l.style.height = ''; l.style.verticalAlign = ''; }
+  for (const e of $$('#editor [data-geofs0]')) { e.style.fontSize = e.dataset.geofs0; delete e.dataset.geofs0; }
+  if (!keepPaper) {
+    ed.classList.remove('pgpaper'); ed.style.width = ''; ed.style.minHeight = '';
+    ed.querySelectorAll('.pgabs').forEach(e => e.remove());
+    for (const el of [R.flows[0] && R.flows[0].el, ed.querySelector('.pgfns')]) if (el) { el.style.marginLeft = ''; el.style.width = ''; }
+  }
+}
+
 function fitLines() {
+  if ($('#editor').classList.contains('pdflines') && pdfGeometry()) return;
   const host = R.flows[0] && R.flows[0].el; if (!host) return;
+  const ed = $('#editor'), zm = ed.style.zoom; ed.style.zoom = '';
   host.style.setProperty('--z', S.z);
   let worst = 1;
+
   for (const p of host.children) { if (p.classList.contains('off')) continue; const avail = p.clientWidth - parseFloat(getComputedStyle(p).paddingLeft); if (p.scrollWidth > p.clientWidth + 1 && avail > 50) worst = Math.min(worst, avail / (p.scrollWidth - (p.clientWidth - avail))); }
   host.style.setProperty('--z', (S.z * Math.max(0.55, worst * 0.98)).toFixed(3));
+  ed.style.zoom = zm;
+}
+// view zoom: the whole page view is magnified, the text and its line breaks stay as they are
+function applyViewZoom() {
+  const ed = $('#editor'), sc = $('#scroller');
+  const old = parseFloat(ed.style.zoom) || 1, z = S.uz || 1;
+  const cx = (sc.scrollLeft + sc.clientWidth / 2) / old, cy = (sc.scrollTop + sc.clientHeight / 2) / old;
+  ed.style.zoom = z === 1 ? '' : String(z);
+  sc.scrollLeft = cx * z - sc.clientWidth / 2; sc.scrollTop = cy * z - sc.clientHeight / 2;
+}
+function setUZoom(d) {
+  S.uz = d === 0 ? 1 : Math.max(0.5, Math.min(3, Math.round(((S.uz || 1) + d * 0.1) * 10) / 10));
+  pref('uz', S.uz);
+  applyViewZoom();
+  const zl = $('#pagebar .zl'); if (zl) zl.textContent = Math.round(S.uz * 100) + '%';
 }
 function clearPdfLines() {
   for (const sp of $$('#editor span.offt:not([data-lid]):not(.v)')) { const par = sp.parentNode; while (sp.firstChild) par.insertBefore(sp.firstChild, sp); sp.remove(); par.normalize(); }
   for (const k of $$('#editor .offt')) k.classList.remove('offt');
   const touched = new Set();
   clearComments();
+  clearGeometry(false);
   for (const n of $$('#editor .pl, #editor .hy, #editor .ln')) { touched.add(n.parentNode); n.remove(); }
   for (const p of touched) if (p && p.isConnected) p.normalize();
   $('#editor').classList.remove('pdflines');
@@ -2740,7 +2924,7 @@ function applyPdfLines(i1, i2) {
         if (ALNUM.test(t[L.off - 1] || '') && ALNUM.test(t[L.off] || '') || t[L.off - 1] === '\u00ad') nodes.push(h('span', { class: 'hy', contenteditable: 'false' }));
         nodes.push(h('br', { class: 'pl' }));
       }
-      const ln = h('span', { class: 'ln', contenteditable: 'false' });
+      const ln = h('span', { class: 'ln', contenteditable: 'false' }); ln._row = L.row;
       if (numbered) { n++; ln.dataset.n = n; lineRows[n] = L.row; }
       nodes.push(ln);
       insertAt(p, L.off, nodes);
@@ -2758,7 +2942,6 @@ function applyPdfLines(i1, i2) {
   const fnFlows = R.flows.filter(f => f.el && f.el.closest && f.el.closest('.pgfns'));
   for (const f of fnFlows) lay(f.paras, null, null, false);
   $('#editor').classList.add('pdflines');
-  fitLines();
   S.lineRows = lineRows;
   P.lines = nLines;
   P.usedRows = used;
@@ -2805,8 +2988,62 @@ function markPdfLine() {
 }
 /* the PDF page next to the editor */
 function togglePdfPane() { S.pdfPane = !S.pdfPane; pref('pdfpane', S.pdfPane ? 1 : 0); renderPageBar(); renderPdfPane(); }
+// Fonts embedded in the PDF are registered under the IDML font names, so the text in the editor looks like the proof.
+function idmlFontNames() {
+  if (S.fontNames) return S.fontNames;
+  const out = new Set();
+  for (const map of [S.pstyles, S.cstyles]) for (const st of map.values()) { const f = propOf(st.el, 'AppliedFont'); if (f) out.add(f); }
+  for (const st of S.stories || []) for (const e of st.doc.getElementsByTagName('AppliedFont')) if (e.textContent) out.add(e.textContent);
+  return (S.fontNames = [...out]);
+}
+const fkey = t => t.toLowerCase().replace(/[^a-z0-9]/g, '');
+const STYLEW = /^(regular|roman|book|normal|italic|it|ital|oblique|bold|bd|semibold|semi|demi|demibold|sb|medium|med|light|lt|thin|black|heavy|extra|ultra|condensed|cond|cn|display|disp|caption|capt|subhead|subh|text|smallcaps|sc|osf|lf|mt|std|pro)$/i;
+function splitFontName(n) {
+  n = (n || '').replace(/^[A-Z]{6}\+/, '');
+  let fam, sty;
+  if (n.includes('-')) { const i = n.indexOf('-'); fam = n.slice(0, i); sty = n.slice(i + 1); }
+  else { const w = n.split(/[\s,]+/); const st = []; while (w.length > 1 && STYLEW.test(w[w.length - 1])) st.unshift(w.pop()); fam = w.join(' '); sty = st.join(' '); }
+  sty = sty.replace(/([a-z])([A-Z])/g, '$1 $2');
+  return { fam, sty };
+}
+async function pdfFonts(pi) {
+  if (!S.pdf || !S.pdf.doc || pi < 0 || pi >= S.pdf.n || S.fontScan.has(pi)) return;
+  S.fontScan.add(pi); let added = 0;
+  try {
+    const lib = window.pdfjsLib, pg = await S.pdf.doc.getPage(pi + 1);
+    const ol = await pg.getOperatorList();
+    const ids = new Set(); ol.fnArray.forEach((fn, i) => { if (fn === lib.OPS.setFont) ids.add(ol.argsArray[i][0]); });
+    const names = idmlFontNames();
+    for (const id of ids) {
+      let f; try { f = pg.commonObjs.get(id); } catch (e) { continue; }
+      if (!f || !f.data || !f.name) continue;
+      const { fam, sty } = splitFontName(f.name);
+      const k = fkey(fam);
+      const target = names.find(n => fkey(n) === k) || names.find(n => k && (fkey(n).startsWith(k) || k.startsWith(fkey(n))));
+      if (!target) continue;
+      const italic = /\b(it|ital|italic|oblique|kursiv)\b/i.test(sty) || /italic|oblique/i.test(f.name) || f.italic;
+      let weight = 400;
+      if (/black|heavy/i.test(sty)) weight = 900; else if (/extra ?bold|ultra/i.test(sty)) weight = 800;
+      else if (/semi|demi|\bsb\b/i.test(sty)) weight = 600; else if (/bold|\bbd\b/i.test(sty) || f.bold) weight = 700;
+      else if (/medium|\bmed\b/i.test(sty)) weight = 500; else if (/light|\blt\b|thin/i.test(sty)) weight = 300;
+      const key = target + '|' + (italic ? 'i' : 'n') + '|' + weight;
+      if (S.fontDone.has(key)) continue;
+      S.fontDone.add(key);
+      try {
+        const ff = new FontFace(target, f.data, { style: italic ? 'italic' : 'normal', weight: String(weight) });
+        await ff.load(); document.fonts.add(ff); added++;
+      } catch (e) { S.fontDone.delete(key); }
+    }
+  } catch (e) { console.warn('pdf fonts', e); }
+  if (added) geoRefit();
+}
+function geoRefit() {
+  clearTimeout(geoFontT);
+  geoFontT = setTimeout(() => { const ed = $('#editor'); if (ed && ed.classList.contains('pgpaper') && ed.classList.contains('pdflines')) fitLines(); }, 60);
+}
 async function renderPdfPane() {
   const pane = $('#pdfpane');
+  if (PAGE_ONLY) { document.body.classList.remove('pdfpane-on'); return; }
   const show = !!(S.page && S.pdf && S.pdf.doc && S.pdfPane);
   document.body.classList.toggle('pdfpane-on', show);
   if (!show) return;
@@ -2833,6 +3070,7 @@ async function renderPdfPane() {
 /* ------------------------------------------------- PDF comments in the editor */
 // Annotations of the proof PDF (highlight, strike-through, insert caret, sticky note, handwriting\u2026) are read with pdf.js,
 // mapped onto the story text of the page through the matched PDF lines, marked in the text and listed in a side pane.
+const CMT_PLAIN = PAGE_ONLY;
 const ANN_KEEP = new Set(['Highlight', 'Underline', 'StrikeOut', 'Squiggly', 'Text', 'FreeText', 'Caret', 'Ink', 'Square', 'Circle', 'Polygon', 'PolyLine', 'Line']);
 const ANN_LABEL = { Highlight: 'Highlight', Underline: 'Underline', Squiggly: 'Underline', StrikeOut: 'Strike-through', Caret: 'Insert', Text: 'Note', FreeText: 'Text box', Ink: 'Handwriting', Square: 'Box', Circle: 'Circle', Polygon: 'Shape', PolyLine: 'Line', Line: 'Line' };
 const POINT_TYPES = new Set(['Caret', 'Text', 'FreeText']);
@@ -2995,7 +3233,23 @@ const doneKey = () => 'cdone:' + (S.pdf ? S.pdf.name : '');
 function doneSet() { if (!S.cdone || S.cdoneKey !== doneKey()) { S.cdoneKey = doneKey(); try { S.cdone = new Set(JSON.parse(pref(doneKey()) || '[]')); } catch (e) { S.cdone = new Set(); } } return S.cdone; }
 function setDone(id, v) { const d = doneSet(); v ? d.add(id) : d.delete(id); pref(doneKey(), JSON.stringify([...d])); }
 const ptOf = (x, isEnd) => offPoint(x.para, paraSegs(x.para).segs, x.off, isEnd);
+function wordAround(pt) {
+  const t = paraText(pt.para); let i = pt.off, j = pt.off;
+  while (i > 0 && /[\p{L}\p{N}]/u.test(t[i - 1])) i--;
+  while (j < t.length && /[\p{L}\p{N}]/u.test(t[j])) j++;
+  if (i === j) { // between words: take the word before (or after)
+    let k = i; while (k > 0 && /[^\p{L}\p{N}]/u.test(t[k - 1]) && t[k - 1] !== '\ufffc') k--; j = k; i = k;
+    while (i > 0 && /[\p{L}\p{N}]/u.test(t[i - 1])) i--;
+    if (i === j) { i = pt.off; j = pt.off; while (j < t.length && /[^\p{L}\p{N}]/u.test(t[j])) j++; i = j; while (j < t.length && /[\p{L}\p{N}]/u.test(t[j])) j++; }
+  }
+  return i < j ? [{ para: pt.para, off: i }, { para: pt.para, off: j }] : null;
+}
 function cmtDomRange(c) {
+  if (!c.rangeOk && c.pt) {
+    const w = wordAround(c.pt); if (!w) return null;
+    const a = ptToDom(ptOf(w[0], false)), b = ptToDom(ptOf(w[1], true)); if (!a || !b) return null;
+    const r = new Range(); try { r.setStart(a[0], a[1]); r.setEnd(b[0], b[1]); } catch (e) { return null; } return r;
+  }
   const a = c.rangeOk ? ptToDom(ptOf(c.p1, false)) : null, b = c.rangeOk ? ptToDom(ptOf(c.p2, true)) : null;
   if (!a || !b) return null;
   const r = new Range(); try { r.setStart(a[0], a[1]); r.setEnd(b[0], b[1]); } catch (e) { return null; }
@@ -3009,7 +3263,7 @@ function applyComments(P, rows) {
   for (const c of P.cmts) {
     if (done.has(c.a.id)) continue;
     const at = c.rangeOk ? c.p2 : c.pt; if (!at || !at.para.el) continue;
-    const mk = h('span', { class: 'cmk t-' + c.a.type + (done.has(c.a.id) ? ' done' : ''), contenteditable: 'false' }); mk.dataset.n = c.n;
+    const mk = h('span', { class: 'cmk' + (CMT_PLAIN ? '' : ' t-' + c.a.type) + (done.has(c.a.id) ? ' done' : ''), contenteditable: 'false' }); mk.dataset.n = c.n;
     insertAt(at.para, at.off, [mk]); c.mk = mk;
   }
   paintComments();
@@ -3021,7 +3275,7 @@ function paintComments() {
   for (const c of (P && P.cmts) || []) {
     if (done.has(c.a.id)) continue;
     const r = cmtDomRange(c); c.dom = r; if (!r) continue;
-    (c.a.type === 'StrikeOut' ? del : hl).push(r);
+    (c.a.type === 'StrikeOut' && !CMT_PLAIN ? del : hl).push(r);
     if (S.cmtActive === c.a.id) act.push(r);
   }
   CSS.highlights.set('cmt', new Highlight(...hl));
@@ -3168,18 +3422,18 @@ function renderCmtPane() {
   for (const c of list) {
     const a = c.a, isDone = done.has(a.id);
     if (isDone && S.hideDone) continue;
-    const quote = c.text ? h('div', { class: 'cq' + (a.type === 'StrikeOut' ? ' del' : '') }, c.ctx ? c.text : '\u201e' + c.text + '\u201c') : null;
+    const quote = c.text ? h('div', { class: 'cq' + (a.type === 'StrikeOut' && !CMT_PLAIN ? ' del' : '') }, c.ctx ? c.text : '\u201e' + c.text + '\u201c') : null;
     const bodyTxt = [a.contents, ...a.group.filter(g => g.contents && g.contents !== a.replacement).map(g => g.contents)].filter(Boolean).join('\n');
     const card = h('div', { class: 'cc' + (isDone ? ' done' : '') + (S.cmtActive === a.id ? ' act' : ''), 'data-id': a.id },
-      h('div', { class: 'cm' }, h('span', { class: 'cn t-' + a.type }, String(c.n)), h('span', { class: 'ty' }, ANN_LABEL[a.type] || a.type), a.author ? h('span', { class: 'au' }, a.author) : null,
+      h('div', { class: 'cm' }, h('span', { class: 'cn' + (CMT_PLAIN ? '' : ' t-' + a.type) }, String(c.n)), CMT_PLAIN ? null : h('span', { class: 'ty' }, ANN_LABEL[a.type] || a.type), a.author ? h('span', { class: 'au' }, a.author) : null,
         !c.rangeOk && !c.pt ? h('span', { class: 'warn' }, 'not found in text') : null),
       quote,
-      a.replacement ? h('div', { class: 'cr' }, '\u2192 ' + a.replacement) : null,
+      a.replacement ? h('div', { class: CMT_PLAIN ? 'cb' : 'cr' }, (CMT_PLAIN ? '' : '\u2192 ') + a.replacement) : null,
       bodyTxt ? h('div', { class: 'cb' }, bodyTxt) : null,
       ...a.replies.map(r => h('div', { class: 'crp' }, h('b', null, (r.author || 'Reply') + ': '), r.contents)));
-    const cv = h('canvas', { class: 'cth' }); card.appendChild(cv);
+    const cv = CMT_PLAIN ? null : h('canvas', { class: 'cth' }); if (cv) card.appendChild(cv);
     const btns = h('div', { class: 'cbt' });
-    if (!isDone) for (const [kind, t] of cmtActions(a, c.text)) {
+    if (!isDone && !CMT_PLAIN) for (const [kind, t] of cmtActions(a, c.text)) {
       const lab = kind === 'delete' ? 'Delete text' : kind === 'insert' ? `Insert \u201e${t}\u201c` : `Replace with \u201e${t}\u201c`;
       btns.appendChild(h('button', { class: 'btn mini' + (kind !== 'delete' ? ' primary' : ''), onclick: e => { e.stopPropagation(); cmtApply(c, kind, t); } }, lab));
     }
@@ -3187,7 +3441,7 @@ function renderCmtPane() {
     card.appendChild(btns);
     card.addEventListener('click', () => gotoCmt(c));
     pane.appendChild(card);
-    requestAnimationFrame(() => drawThumb(cv, c));
+    if (cv) requestAnimationFrame(() => drawThumb(cv, c));
   }
 }
 function toggleCmtPane() { S.cmtPane = S.cmtPane === false; renderCmtPane(); renderPageBar(); }
@@ -3242,22 +3496,23 @@ async function loadPdf(file) {
   try {
     toast('Reading PDF\u2026', 60000);
     const lib = await loadPdfJs();
-    const pdf = await lib.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise;
-    const index = new Map(), lines = [], annots = [];
+    const pdf = await lib.getDocument({ data: new Uint8Array(await file.arrayBuffer()), fontExtraProperties: true }).promise;
+    const index = new Map(), lines = [], annots = [], boxes = [];
     for (let p = 1; p <= pdf.numPages; p++) {
       const page = await pdf.getPage(p);
       const tc = await page.getTextContent();
       const chars = []; normPush(tc.items.map(i => i.str + (i.hasEOL ? ' ' : '')).join(''), chars, null, 0);
-      lines.push(pdfRows(tc.items));
+      lines.push(pdfRows(tc.items)); boxes.push(page.view);
       try { annots.push(normAnnots(await page.getAnnotations({ intent: 'display' }), p - 1)); } catch (e) { annots.push([]); }
       hashes(chars, (i, h) => { const o = index.get(h); if (o === undefined) index.set(h, p - 1); else if (o !== p - 1) index.set(h, -1); });
       if (p % 20 === 0) toast(`Reading PDF\u2026 ${p}/${pdf.numPages}`, 60000);
     }
-    S.pdf = { name: file.name, n: pdf.numPages, index, offset: 0, lines, doc: pdf, annots };
-    S.rast = null;
+    S.pdf = { name: file.name, n: pdf.numPages, index, offset: 0, lines, doc: pdf, annots, boxes };
+    S.rast = null; S.fontScan = new Set(); S.fontDone = new Set();
+    pdfFonts(0); pdfFonts(1); pdfFonts(2);
     const nAnn = annots.reduce((n, l) => n + l.length, 0);
     if (nAnn && innerWidth < 1400 && !PAGE_ONLY) { S.pdfPane = false; S.cmtPane = true; }
-    if (PAGE_ONLY) { S.pdfPane = innerWidth > 1000; S.cmtPane = true; }
+    if (PAGE_ONLY) { S.pdfPane = false; S.cmtPane = true; }
     if (S.zip) detectPdfOffset();
     toast(`PDF loaded: ${pdf.numPages} pages` + (nAnn ? `, ${nAnn} comments` : '') + (S.pdf.offset ? ` (offset ${S.pdf.offset})` : ''));
     if (S.page) enterPage(S.page.page, S.page.story.id);
@@ -3649,6 +3904,7 @@ function init() {
   S.gut = pref(PAGE_ONLY ? 'gutp' : 'gut') ? pref(PAGE_ONLY ? 'gutp' : 'gut') === '1' : !PAGE_ONLY;
   S.pdfPane = pref('pdfpane') !== '0';
   S.hideDone = pref('hidedone') === '1';
+  S.uz = +(pref('uz') || 1) || 1;
   const applyGut = () => { document.body.classList.toggle('nogut', !S.gut); $('#bGut').classList.toggle('on', S.gut); };
   applyGut();
   $('#bGut').onclick = () => { S.gut = !S.gut; pref(PAGE_ONLY ? 'gutp' : 'gut', S.gut ? 1 : 0); applyGut(); };
