@@ -247,7 +247,17 @@ body.pdfpane-on #pdfpane{display:block}
 #stLine{color:var(--muted)}
 /* WYSIWYG sheet (page geometry from the PDF) */
 #editor.pgpaper{position:relative;box-sizing:content-box;max-width:none!important;padding:0!important;margin:24px auto 40vh!important;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.12),0 8px 30px rgba(0,0,0,.08);--ink:#161513}
-#editor.pgpaper .flow{color:#161513}
+#editor.pgpaper .flow{color:#161513;display:flow-root}
+#editor.pgpaper{display:flow-root;tab-size:0;-moz-tab-size:0}
+#editor.pgpaper .pgframe{position:absolute;box-sizing:border-box;outline:1px dashed rgba(47,111,214,.35);outline-offset:3px;border-radius:2px;cursor:pointer;-webkit-user-select:none;user-select:none;z-index:1}
+#editor.pgpaper .pgframe:hover{outline-color:#2f6fd6;background:rgba(47,111,214,.05)}
+#editor.pgpaper .pgfl{position:absolute;white-space:pre;color:#6b6f78;line-height:1}
+#editor.pgpaper .pgfsnip{display:block;padding:4px;font:italic 12px/1.4 Georgia,serif;color:#8a8e96;overflow:hidden;max-height:100%}
+#editor.pgpaper .pgftag{position:absolute;right:-3px;top:-14px;font:600 9px/12px -apple-system,system-ui,sans-serif;letter-spacing:.04em;text-transform:uppercase;color:#2f6fd6;background:#fff;padding:0 4px;border-radius:3px;opacity:.75}
+#editor.pgpaper.pdflines .flow.root>.p{white-space:pre-wrap}
+#editor.pgpaper .p span:not(.ln):not(.cmk){line-height:0}
+#editor.pgpaper .p [style*="vertical-align:super"],#editor.pgpaper .p [style*="vertical-align: super"]{vertical-align:baseline!important;position:relative;top:-.55em;line-height:0}
+#editor.pgpaper .p [style*="vertical-align:sub"],#editor.pgpaper .p [style*="vertical-align: sub"]{vertical-align:baseline!important;position:relative;top:.25em;line-height:0}
 #editor.pgpaper .fn.fnref{line-height:0;padding:0 1px}
 #editor.pgpaper .fn.fnref .mk{vertical-align:baseline;position:relative;top:-.5em;line-height:0}
 #editor.pgpaper .flow.root>.p,#editor.pgpaper .pgfns .p{padding-left:0!important;margin-left:0!important;margin-right:0!important;margin-bottom:0!important;text-indent:0!important;text-align:left!important;border:0!important;padding-top:0!important;padding-bottom:0!important;min-height:0}
@@ -2413,9 +2423,13 @@ function exitPage(silent) {
 }
 function stepPage(d) {
   if (!S.page) return;
-  const p = S.pages[S.page.page.idx + d];
+  // pages without text (images, blanks) are skipped
+  let i = S.page.page.idx + d, skipped = [];
+  while (S.pages[i] && !mainStoryOn(S.pages[i])) { skipped.push(S.pages[i].name); i += d; }
+  const p = S.pages[i];
   if (!p) { toast(d > 0 ? 'Last page' : 'First page'); return; }
   enterPage(p, S.page.story.id);
+  if (skipped.length) toast('Skipped page ' + skipped.join(', ') + ' (no text)');
 }
 // recompute paragraph visibility for the current page (after every render)
 function applyPageMask() {
@@ -2635,11 +2649,19 @@ function pdfRows(items) {
       const r = rows[k];
       if (Math.abs(r.y - y) < r.h * 0.35 && x > r.x0 - r.h && x - r.x1 < r.h * 2.5) { row = r; break; }
     }
-    if (!row) { row = { y, h, x0: x, x1: x + w, str: '', cx: [] }; rows.push(row); }
+    if (!row) { row = { y, h, x0: x, x1: x + w, str: '', cx: [], items: [] }; rows.push(row); }
     else if (x - row.x1 > row.h * 0.12 && !/\s$/.test(row.str) && !/^\s/.test(it.str)) { row.str += ' '; row.cx.push([row.x1, x]); }
+    row.items.push({ x, w, str: it.str, h });
     const L = it.str.length;
     for (let i = 0; i < L; i++) row.cx.push([x + w * i / L, x + w * (i + 1) / L]);
     row.str += it.str; row.x1 = Math.max(row.x1, x + w); row.h = Math.max(row.h, h);
+    // first visible character (leading tabs are separate, empty-looking items in InDesign PDFs)
+    if (/\S/.test(it.str)) {
+      const lead = it.str.match(/^\s*/)[0].length, vx = x + w * lead / L;
+      if (row.vx0 == null || vx < row.vx0) row.vx0 = vx;
+      if (row.tab && row.tx == null) row.tx = vx;
+    }
+    if (/\t/.test(it.str)) row.tab = true;
   }
   for (const r of rows) { const c = []; normPush(r.str, c, null, 0); r.n = c.join(''); }
   return rows;
@@ -2665,7 +2687,7 @@ function findUnique(ns, a) {
 }
 // line starts of the PDF rows inside a stream \u2192 [{k, off, row}]
 function matchRows(stream, rows) {
-  const out = [];
+  const out = [], res = [];
   for (const r of rows) {
     let n = r.n, pos = -1, skip = 0;
     for (const cand of [n, n.replace(/^\d{1,3}/, '')]) {
@@ -2677,8 +2699,21 @@ function matchRows(stream, rows) {
       }
       if (pos >= 0) break;
     }
-    if (pos >= 0) out.push({ k: stream.map[pos][0], off: stream.map[pos][1], row: r, pos, skip });
+    res.push(pos >= 0 ? { k: stream.map[pos][0], off: stream.map[pos][1], row: r, pos, skip } : null);
   }
+  // short or repeated rows (a heading whose word recurs in the text below, a two-word line):
+  // look for them only between the neighbouring rows that did match
+  for (let i = 0; i < rows.length; i++) {
+    if (res[i]) continue;
+    const n = rows[i].n; if (n.length < 3) continue;
+    let lo = -1, hi = stream.ns.length;
+    for (let j = i - 1; j >= 0; j--) if (res[j]) { lo = res[j].pos + Math.max(1, rows[j].n.length - res[j].skip) - 1; break; }
+    for (let j = i + 1; j < rows.length; j++) if (res[j]) { hi = res[j].pos; break; }
+    if (hi - lo > n.length * 4 + 400) continue;
+    const at = stream.ns.indexOf(n, lo + 1);
+    if (at >= 0 && at + n.length <= hi) res[i] = { k: stream.map[at][0], off: stream.map[at][1], row: rows[i], pos: at, skip: 0 };
+  }
+  for (const o of res) if (o) out.push(o);
   // two rows matching the same text (e.g. a running head repeating a chapter title): keep the one inside the text block
   const ys = out.map(o => o.row.y).sort((a, b) => a - b), med = ys[ys.length >> 1];
   const best = new Map();
@@ -2723,7 +2758,7 @@ function pdfGeometry() {
   const avail = Math.max(320, $('#scroller').clientWidth - 48);
   const s = Math.min(2.6, avail / W);
   const body = lns.filter(l => host.contains(l));
-  const colX0 = Math.min(...body.map(l => l._row.x0)), colX1 = Math.max(...body.map(l => l._row.x1));
+  const colX0 = Math.min(...body.map(l => l._row.x0), ...body.map(l => l._row.vx0 != null ? l._row.vx0 : 1e9)), colX1 = Math.max(...body.map(l => l._row.x1));
   ed.classList.add('pgpaper');
   ed.style.width = (W * s) + 'px'; ed.style.minHeight = (H * s) + 'px';
   const fns = ed.querySelector('.pgfns');
@@ -2731,7 +2766,7 @@ function pdfGeometry() {
     if (!el) continue;
     el.style.setProperty('--z', (s / 1.36).toFixed(4));
     el.style.marginLeft = ((colX0 - box[0]) * s) + 'px';
-    el.style.width = ((colX1 - colX0) * s + 4) + 'px';
+    el.style.width = ((colX1 - colX0) * s + 4 + W * s * 0.04) + 'px';
   }
   // line height per paragraph = the PDF baseline distance
   const paras = new Map();
@@ -2739,13 +2774,26 @@ function pdfGeometry() {
   // type size per paragraph = the size the PDF was set in (when it differs from the IDML style)
   for (const [p, ls] of paras) {
     const hs = ls.map(l => l._row.h).sort((a, b) => a - b), ph = hs[hs.length >> 1];
-    const cur = parseFloat(getComputedStyle(p).fontSize);
+    // the size the text is actually set in (character overrides included), largest on the paragraph's lines
+    // the size most of the text is actually set in (character overrides included)
+    let cur = 0, curMin = 1e9, curMax = 0; const bySize = new Map();
+    { const w = document.createTreeWalker(p, NodeFilter.SHOW_TEXT); let t;
+      while ((t = w.nextNode())) if (/\S/.test(t.data) && !t.parentNode.closest('.fn,.ln,.cmk,.offt,[data-lid]')) {
+        const f = Math.round((parseFloat(getComputedStyle(t.parentNode).fontSize) || 0) * 100) / 100;
+        bySize.set(f, (bySize.get(f) || 0) + t.data.length); curMin = Math.min(curMin, f); curMax = Math.max(curMax, f);
+      } }
+    { let best = -1; for (const [f, n] of bySize) if (n > best) { best = n; cur = f; } }
     if (!ph || !cur) continue;
-    const ratio = ph * s / cur;
-    if (Math.abs(ratio - 1) < 0.03 || ratio < 0.4 || ratio > 2.5) continue;
+    let ratio = ph * s / cur;
+    if (Math.abs(ratio - 1) < 0.03 || ratio < 0.4 || ratio > 2.5) ratio = 1;
+    const pfs = parseFloat(getComputedStyle(p).fontSize);
+    // all text in one size that differs from the paragraph's own size (character override): give the paragraph
+    // that size too, or its strut sits on another baseline and the lines come out taller than in the PDF
+    const strut = curMin === curMax && Math.abs(pfs - cur) > 0.5;
+    if (ratio === 1 && !strut) continue;
     const kids = [...p.querySelectorAll('*')].filter(e => e.style.fontSize && !e.closest('.fn'));
     const ks = kids.map(e => parseFloat(getComputedStyle(e).fontSize));
-    p.dataset.geofs0 = p.style.fontSize; p.style.fontSize = (cur * ratio) + 'px';
+    p.dataset.geofs0 = p.style.fontSize; p.style.fontSize = ((strut ? cur : pfs) * ratio) + 'px';
     kids.forEach((e, i) => { e.dataset.geofs0 = e.style.fontSize; e.style.fontSize = (ks[i] * ratio) + 'px'; });
   }
   for (const [p, ls] of paras) {
@@ -2759,15 +2807,67 @@ function pdfGeometry() {
   // horizontal: each line starts where it starts in the PDF
   let er = edR();
   const xs = lns.map(l => l.getBoundingClientRect().left - er.left);
-  lns.forEach((l, i) => { const want = (l._row.x0 - box[0]) * s; l.style.width = Math.max(0, want - xs[i]) + 'px'; });
+  const lx0 = l => { const r = l._row; return (fns && fns.contains(l) && r.tx != null) ? r.tx : (r.vx0 != null ? r.vx0 : r.x0); };
+  lns.forEach((l, i) => { const want = (lx0(l) - box[0]) * s; l.style.width = Math.max(0, want - xs[i]) + 'px'; });
   // width: each line as wide as in the PDF (word spacing per line)
-  for (const l of lns) justifyLine(l, (l._row.x1 - l._row.x0) * s);
-  // vertical: first line of every paragraph on its PDF baseline (in document order)
-  for (const [p, ls] of paras) {
+  for (const l of lns) justifyLine(l, (l._row.x1 - lx0(l)) * s);
+  // vertical: first line of every paragraph on its PDF baseline (in document order).
+  // Paragraphs whose text is not in the PDF (rewritten since the proof) take the PDF lines that nothing matched.
+  const rowsAll = (S.pdf.lines && S.pdf.lines[pi]) || [];
+  const usedR = new Set(lns.map(l => l._row));
+  const bodyYs = body.map(l => l._row.y), yTop = Math.max(...bodyYs), yBot = Math.min(...bodyYs);
+  const fnYs = lns.filter(l => fns && fns.contains(l)).map(l => l._row.y);
+  const pool = rowsAll.filter(r => !usedR.has(r) && r.str.trim() && r.x0 > colX0 - 20 && r.x0 < colX1 && r.y <= yTop + 2 && r.y >= Math.min(yBot, ...fnYs) - 2)
+    .sort((a, b) => b.y - a.y);
+  const order = [...host.querySelectorAll(':scope > .p'), ...(fns ? fns.querySelectorAll('.p') : [])].filter(p => vis(p) && p.textContent.trim());
+  let lastY = Infinity;
+  const firstY = p => { const ls = paras.get(p); return ls ? ls[0]._row.y : null; };
+  // glyph extent of a paragraph (content areas of its text, not its line boxes)
+  const inkY = p => { let t = Infinity, b = -Infinity; const w = document.createTreeWalker(p, NodeFilter.SHOW_TEXT); let n;
+    while ((n = w.nextNode())) {
+      if (!/\S/.test(n.data) || n.parentNode.closest('.offt,.cmk,.ln,[data-lid]')) continue;
+      const r = document.createRange(); r.selectNodeContents(n);
+      for (const q of r.getClientRects()) if (q.width > 0.5 && q.height > 0) { t = Math.min(t, q.top); b = Math.max(b, q.bottom); }
+    }
+    return [t, b]; };
+  let prevP = null;
+  // never let a paragraph ride up over the one before it (text rewritten since the proof can run longer)
+  const noOverlap = p => {
+    if (!prevP) return;
+    const fs = parseFloat(getComputedStyle(p).fontSize) || 12;
+    const [, pb] = inkY(prevP), [pt] = inkY(p);
+    if (isFinite(pb) && isFinite(pt) && pt < pb - 0.1 * fs) p.style.marginTop = ((parseFloat(p.style.marginTop) || 0) + (pb - pt)) + 'px';
+  };
+  order.forEach((p, oi) => {
+    const ls = paras.get(p);
+    if (!ls) {
+      let nextY = -Infinity;
+      for (let j = oi + 1; j < order.length; j++) { const y = firstY(order[j]); if (y != null) { nextY = y; break; } }
+      const cand = pool.filter(r => r.y < lastY - 1 && r.y > nextY + 1);
+      if (!cand.length) { noOverlap(p); prevP = p; return; }
+      const d = []; for (let i = 1; i < cand.length; i++) d.push(cand[i - 1].y - cand[i].y);
+      d.sort((x, y) => x - y);
+      if (d.length) p.style.lineHeight = (d[0] * s) + 'px';
+      p.dataset.geo = 'u';
+      const mk = h('span', { class: 'ln geomk', contenteditable: 'false' });
+      p.insertBefore(mk, p.firstChild);
+      er = edR();
+      mk.style.width = Math.max(0, ((cand[0].vx0 != null ? cand[0].vx0 : cand[0].x0) - box[0]) * s - (mk.getBoundingClientRect().left - er.left)) + 'px';
+      er = edR();
+      const want = (box[3] - cand[0].y) * s, got = mk.getBoundingClientRect().bottom - er.top;
+      p.style.marginTop = ((parseFloat(p.style.marginTop) || 0) + want - got) + 'px';
+      // consume as many PDF lines as the paragraph now takes
+      const lhp = parseFloat(p.style.lineHeight) || 1;
+      const nl = Math.max(1, Math.round(p.getBoundingClientRect().height / lhp));
+      noOverlap(p); prevP = p;
+      lastY = cand[Math.min(cand.length, nl) - 1].y;
+      return;
+    }
     const l = ls[0]; er = edR();
     const want = (box[3] - l._row.y) * s, got = l.getBoundingClientRect().bottom - er.top;
     const cur = parseFloat(p.style.marginTop) || 0;
     if (Math.abs(want - got) > 0.3) p.style.marginTop = (cur + want - got) + 'px';
+    noOverlap(p); prevP = p;
     // following lines: push each one down onto its PDF baseline (line-height = the tightest spacing)
     for (const k of ls.slice(1)) {
       er = edR();
@@ -2777,18 +2877,65 @@ function pdfGeometry() {
         k.style.height = (gk - top + (wk - gk)) + 'px';
       }
     }
-  }
+    lastY = ls[ls.length - 1]._row.y;
+  });
   // running heads / page number at their PDF position
   ed.querySelectorAll('.pgabs').forEach(e => e.remove());
+  const bodyFont = (() => { const p = body.find(l => !l.closest('.p').querySelector('i,em')) || body[0]; return p ? getComputedStyle(p.closest('.p')).fontFamily : ''; })();
   for (const it of P.folios || []) {
     if (it.h == null) continue;
     const d = h('div', { class: 'pgabs', contenteditable: 'false' }, it.text);
-    Object.assign(d.style, { left: ((it.x0 - box[0]) * s) + 'px', top: ((box[3] + it.y) * s - it.h * s * 0.82) + 'px', fontSize: (it.h * s) + 'px' });
+    Object.assign(d.style, { left: ((it.x0 - box[0]) * s) + 'px', top: ((box[3] + it.y) * s - it.h * s * 0.82) + 'px', fontSize: (it.h * s) + 'px', fontFamily: bodyFont, fontStyle: 'normal' });
     ed.appendChild(d);
   }
+  renderOtherFrames(P, ed, box, s, usedR, bodyFont);
   ed.style.zoom = zm;
   if (P.cmts) paintComments();
   return true;
+}
+// text frames of other stories on this page (captions, credits, side notes): drawn where the PDF has them,
+// greyed and read-only; a tap opens that story on this page
+function renderOtherFrames(P, ed, box, s, usedR, font) {
+  ed.querySelectorAll('.pgframe').forEach(e => e.remove());
+  const pg = P.page, W = box[2] - box[0], H = box[3] - box[1];
+  if (!pg.w || !pg.h) return;
+  const kx = W / pg.w, ky = H / pg.h;
+  const rows = (S.pdf.lines && S.pdf.lines[pg.idx + (S.pdf.offset || 0)]) || [];
+  const folioTxt = new Set((P.folios || []).map(f => f.text)), fitW = [];
+  const seen = new Set();
+  for (const f of textFramesOn(pg)) {
+    if (f.story === P.story.id || seen.has(f.self)) continue; seen.add(f.self);
+    const st = S.byId.get(f.story); if (!st) continue;
+    const fx = (f.x - pg.x) * kx, fy = (f.y - pg.y) * ky, fw = f.w * kx, fh = f.h * ky; // PDF points from the top-left
+    const inRows = rows.filter(r => !usedR.has(r) && r.str.trim() && !folioTxt.has(r.str.trim())
+      && r.x0 >= box[0] + fx - 3 && r.x0 <= box[0] + fx + fw + 3 && (box[3] - r.y) >= fy - 2 && (box[3] - r.y) <= fy + fh + r.h);
+    const d = h('div', { class: 'pgframe', contenteditable: 'false', title: 'Separate text frame \u2013 tap to edit it' });
+    Object.assign(d.style, { left: (fx * s) + 'px', top: (fy * s) + 'px', width: (fw * s) + 'px', height: (fh * s) + 'px' });
+    if (inRows.length) {
+      for (const r of inRows) {
+        // item by item at the PDF's x positions, each stretched to its PDF width with word spacing
+        for (const it of (r.items || [])) {
+          const txt = it.str.replace(/\s+$/, ''); if (!txt.trim()) continue;
+          const lead = it.str.length - it.str.replace(/^\s+/, '').length;
+          const t = h('span', { class: 'pgfl' }, txt.trimStart());
+          Object.assign(t.style, { left: ((it.x + it.w * lead / it.str.length - box[0] - fx) * s) + 'px', top: ((box[3] - r.y - fy) * s - r.h * s * 0.8) + 'px', fontSize: (it.h * s) + 'px', fontFamily: font });
+          d.appendChild(t); fitW.push([t, it.w * (txt.length - lead) / it.str.length * s]);
+        }
+      }
+    } else {
+      d.appendChild(h('span', { class: 'pgfsnip' }, (st.snip || '').slice(0, 120) || '\u2026'));
+    }
+    d.appendChild(h('span', { class: 'pgftag' }, 'okvir'));
+    d.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); enterPage(pg, f.story); });
+    ed.appendChild(d);
+  }
+  for (const [t, want] of fitW) {
+    const nat = t.getBoundingClientRect().width, sp = (t.textContent.match(/ /g) || []).length, diff = want - nat;
+    if (Math.abs(diff) < 0.5) continue;
+    // another font than in the PDF (small caps, missing italic): squeeze/stretch the run to its PDF width
+    if (Math.abs(diff) > want * 0.15) { t.style.transformOrigin = '0 0'; t.style.transform = 'scaleX(' + (want / nat).toFixed(3) + ')'; continue; }
+    if (sp) t.style.wordSpacing = (diff / sp).toFixed(2) + 'px'; else t.style.letterSpacing = (diff / Math.max(1, t.textContent.length)).toFixed(3) + 'px';
+  }
 }
 function justifyLine(ln, target) {
   const p = ln.closest('.p'); if (!p) return;
@@ -2814,15 +2961,22 @@ function justifyLine(ln, target) {
   const r = document.createRange(); r.setStart(texts[0], 0); r.setEnd(lt, endOff);
   let nat = r.getBoundingClientRect().width;
   if (hy) nat += hy.getBoundingClientRect().width;
-  let spaces = 0;
-  for (let i = 0; i <= last; i++) { const t = i === last ? texts[i].data.slice(0, endOff) : texts[i].data; spaces += (t.match(/ /g) || []).length; }
-  if (!spaces) return;
+  let spaces = 0, chars = 0;
+  for (let i = 0; i <= last; i++) { const t = i === last ? texts[i].data.slice(0, endOff) : texts[i].data; spaces += (t.match(/ /g) || []).length; chars += t.replace(/\s/g, '').length; }
   const fs = parseFloat(getComputedStyle(texts[0].parentNode).fontSize) || 12;
-  let ws = (target - nat) / spaces;
-  if (!isFinite(ws) || Math.abs(ws) < 0.05) return;
-  ws = Math.max(-0.3 * fs, Math.min(1.2 * fs, ws));
+  const diff = target - nat;
+  if (!isFinite(diff) || Math.abs(diff) < 0.5) return;
+  if (Math.abs(diff) > target * 0.08) return; // the line's text was changed since the proof: leave it natural
+  // word spacing first (within sensible limits), the rest as a little letter spacing
+  let ws = spaces ? diff / spaces : 0;
+  ws = Math.max(-0.12 * fs, Math.min(1.2 * fs, ws));
+  let ls = chars > 1 ? (diff - ws * spaces) / chars : 0;
+  ls = Math.max(-0.06 * fs, Math.min(0.5 * fs, ls));
+  if (Math.abs(ws) < 0.05 && Math.abs(ls) < 0.01) return;
   for (let i = 0; i <= last; i++) {
-    const t = texts[i]; const sp = h('span', { class: 'jl' }); sp.style.wordSpacing = ws.toFixed(2) + 'px';
+    const t = texts[i]; const sp = h('span', { class: 'jl' });
+    if (Math.abs(ws) >= 0.05) sp.style.wordSpacing = ws.toFixed(2) + 'px';
+    if (Math.abs(ls) >= 0.01) sp.style.letterSpacing = ls.toFixed(3) + 'px';
     t.parentNode.insertBefore(sp, t); sp.appendChild(t);
   }
 }
@@ -2835,11 +2989,12 @@ function clearGeometry(keepPaper) {
   const ed = $('#editor');
   for (const sp of $$('#editor span.jl')) { const par = sp.parentNode; while (sp.firstChild) par.insertBefore(sp.firstChild, sp); sp.remove(); par.normalize(); }
   for (const p of $$('#editor .p[data-geo], #editor .p')) { if (p.style.marginTop || p.dataset.geo) { p.style.marginTop = ''; p.style.lineHeight = ''; delete p.dataset.geo; } }
+  $$('#editor .geomk').forEach(e => e.remove());
   for (const l of $$('#editor .ln')) { l.style.width = ''; l.style.height = ''; l.style.verticalAlign = ''; }
   for (const e of $$('#editor [data-geofs0]')) { e.style.fontSize = e.dataset.geofs0; delete e.dataset.geofs0; }
   if (!keepPaper) {
     ed.classList.remove('pgpaper'); ed.style.width = ''; ed.style.minHeight = '';
-    ed.querySelectorAll('.pgabs').forEach(e => e.remove());
+    ed.querySelectorAll('.pgabs,.pgframe').forEach(e => e.remove());
     for (const el of [R.flows[0] && R.flows[0].el, ed.querySelector('.pgfns')]) if (el) { el.style.marginLeft = ''; el.style.width = ''; }
   }
 }
@@ -2922,7 +3077,7 @@ function applyPdfLines(i1, i2) {
       const nodes = [];
       if (L.off > 0 && !(numbered && L.k === 0 && from && L.off === from)) {
         if (ALNUM.test(t[L.off - 1] || '') && ALNUM.test(t[L.off] || '') || t[L.off - 1] === '\u00ad') nodes.push(h('span', { class: 'hy', contenteditable: 'false' }));
-        nodes.push(h('br', { class: 'pl' }));
+        if (!/\u2028[ \t\u00a0]*$/.test(t.slice(0, L.off))) nodes.push(h('br', { class: 'pl' })); // a forced line break already ends the line
       }
       const ln = h('span', { class: 'ln', contenteditable: 'false' }); ln._row = L.row;
       if (numbered) { n++; ln.dataset.n = n; lineRows[n] = L.row; }
@@ -3570,11 +3725,27 @@ function pdfRanges(st) {
     return k - o <= 3 ? k : o;
   };
   const out = [];
-  mono.forEach(([p, ni], k) => {
-    const start = k === 0 ? 0 : snap(offs[ni]);
-    const end = k === mono.length - 1 ? total : snap(offs[mono[k + 1][1]]);
+  // a page's first match can come late when its first lines were rewritten after the proof:
+  // then the page starts at the first paragraph break after the previous page's last match
+  const starts = mono.map(([p, ni], k) => {
+    if (k === 0) return 0;
+    let st = snap(offs[ni]);
+    const prevP = mono[k - 1][0];
+    let lastI = -1; for (const [i, hp] of hits) if (hp === prevP && i < ni && i > lastI) lastI = i;
+    if (lastI >= 0) {
+      const endPrev = offs[Math.min(offs.length - 1, lastI + GRAM - 1)] + 1;
+      const nl = lt.indexOf('\n', endPrev);
+      if (nl >= 0 && nl + 1 < st) {
+        // only when the text in between is not matched anywhere (rewritten), not when the previous page simply ends mid-paragraph
+        st = Math.min(st, nl + 1);
+      }
+    }
+    return st;
+  });
+  mono.forEach(([p], k) => {
+    const start = starts[k], end = k === mono.length - 1 ? total : starts[k + 1];
     const page = S.pages[p - S.pdf.offset];
-    if (page) out.push({ page, start, end });
+    if (page) out.push({ page, start, end: Math.max(start, end) });
   });
   // a range that starts mid-word on a punctuation-only gap: pull the start back over spaces/punctuation that precede it
   return out;
