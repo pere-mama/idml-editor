@@ -245,6 +245,19 @@ body.pdfpane-on #pdfpane{display:block}
 #pdfpane canvas{display:block}
 #pdfmark{position:absolute;display:none;background:rgba(255,159,67,.28);border-radius:2px;pointer-events:none;mix-blend-mode:multiply}
 #stLine{color:var(--muted)}
+#pdfcmt{position:absolute;display:none;border:2px solid #e8590c;border-radius:4px;box-shadow:0 0 0 3px rgba(232,89,12,.18);pointer-events:none}
+/* page editor: text | PDF page | comments, no left pane */
+.variant-page #left,.variant-page #tLeft{display:none!important}
+.variant-page #center{grid-column:2;grid-row:1}
+.variant-page #right{grid-column:3;grid-row:1}
+.variant-page #main,.variant-page #main.noleft{grid-template-columns:0 minmax(0,1fr) 0}
+.variant-page #main:not(.noright){grid-template-columns:0 minmax(0,1fr) 300px}
+.variant-page #split #scroller{order:1;flex:1 1 50%;min-width:0}
+.variant-page #pdfpane{order:2;width:auto;flex:1 1 30%;max-width:none;min-width:0}
+.variant-page #cmtpane{order:3;width:290px;flex:0 0 290px}
+.variant-page.pdfpane-on #cmtpane .cth{display:none}
+.variant-page #pdfpane .pw{margin:8px 10px 40px}
+@media (max-width:1100px){ .variant-page #split{flex-direction:column} .variant-page #cmtpane{flex:0 0 38%;width:auto;border-left:0;border-top:1px solid var(--line)} .variant-page #pdfpane{flex:1 1 30%;border-left:0;border-top:1px solid var(--line)} }
 .pgmode #editor{padding-top:28px}
 /* PDF comments */
 ::highlight(cmt){background-color:rgba(255,206,0,.42)}
@@ -394,7 +407,7 @@ body.cmtpane-on.pgmode #cmtpane{display:block}
         <div id="editor"></div>
       </div>
       <div id="cmtpane"></div>
-      <div id="pdfpane"><div class="cap"></div><div class="pw"><canvas id="pdfcanvas"></canvas><div id="pdfmark"></div></div></div>
+      <div id="pdfpane"><div class="cap"></div><div class="pw"><canvas id="pdfcanvas"></canvas><div id="pdfmark"></div><div id="pdfcmt"></div></div></div>
       </div>
     </section>
     <aside class="side" id="right">
@@ -2812,7 +2825,7 @@ async function renderPdfPane() {
     S.pdfVp = vp; S.pdfDpr = dpr;
     pane.querySelector('.cap').textContent = 'PDF page ' + idx + ' \u00b7 ' + S.pdf.name;
     await S.pdfTask.promise.catch(() => { });
-    markPdfLine();
+    markPdfLine(); markPdfCmt();
   } catch (e) { console.error(e); }
 }
 
@@ -3053,9 +3066,20 @@ function cmtApply(c, kind, text) {
   applyPageMask();
   toast(kind === 'delete' ? 'Deleted' : kind === 'insert' ? 'Inserted' : 'Replaced');
 }
+function markPdfCmt() {
+  const mk = $('#pdfcmt'); if (!mk) return;
+  const a = S.cmtActive && allComments().find(x => x.id === S.cmtActive), v = S.pdfVp;
+  const curPi = S.page && S.pdf ? S.page.page.idx + (S.pdf.offset || 0) : -1;
+  if (!a || !v || a.pi !== curPi) { mk.style.display = 'none'; return; }
+  const [x0, y0, x1, y1] = v.convertToViewportRectangle([a.rect.x0, a.rect.y0, a.rect.x1, a.rect.y1]), d = S.pdfDpr || 1;
+  Object.assign(mk.style, { display: 'block', left: Math.min(x0, x1) / d - 4 + 'px', top: Math.min(y0, y1) / d - 4 + 'px', width: Math.abs(x1 - x0) / d + 8 + 'px', height: Math.abs(y1 - y0) / d + 8 + 'px' });
+  const pane = $('#pdfpane'), r = mk.getBoundingClientRect(), pr = pane.getBoundingClientRect();
+  if (r.top < pr.top + 30 || r.bottom > pr.bottom - 30) pane.scrollTop += r.top - pr.top - pane.clientHeight / 3;
+}
 function activateCmt(id, scroll) {
   S.cmtActive = id;
   paintComments();
+  markPdfCmt();
   for (const el of $$('#cmtpane .cc')) el.classList.toggle('act', el.dataset.id === id);
   const card = $(`#cmtpane .cc[data-id="${CSS.escape(id || '')}"]`);
   if (card && scroll !== false) card.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
@@ -3232,7 +3256,8 @@ async function loadPdf(file) {
     S.pdf = { name: file.name, n: pdf.numPages, index, offset: 0, lines, doc: pdf, annots };
     S.rast = null;
     const nAnn = annots.reduce((n, l) => n + l.length, 0);
-    if (nAnn && innerWidth < 1400) { S.pdfPane = false; S.cmtPane = true; }
+    if (nAnn && innerWidth < 1400 && !PAGE_ONLY) { S.pdfPane = false; S.cmtPane = true; }
+    if (PAGE_ONLY) { S.pdfPane = innerWidth > 1000; S.cmtPane = true; }
     if (S.zip) detectPdfOffset();
     toast(`PDF loaded: ${pdf.numPages} pages` + (nAnn ? `, ${nAnn} comments` : '') + (S.pdf.offset ? ` (offset ${S.pdf.offset})` : ''));
     if (S.page) enterPage(S.page.page, S.page.story.id);
@@ -3629,7 +3654,7 @@ function init() {
   $('#bGut').onclick = () => { S.gut = !S.gut; pref(PAGE_ONLY ? 'gutp' : 'gut', S.gut ? 1 : 0); applyGut(); };
   if ($('#bPdf2')) $('#bPdf2').onclick = pickPdf;
   window.addEventListener('resize', () => { clearTimeout(S.rzT); S.rzT = setTimeout(() => { renderPdfPane(); if (S.page && S.page.cmts) renderCmtPane(); if ($('#editor').classList.contains('pdflines')) fitLines(); }, 250); });
-  if (PAGE_ONLY && innerWidth < 1400 && innerWidth > 1100) $('#main').classList.add('noleft');
+  if (PAGE_ONLY) $('#main').classList.add('noleft');
   $('#pdfFile').onchange = () => $('#pdfFile').files[0] && loadPdf($('#pdfFile').files[0]);
   $('#bUndo').onclick = undo; $('#bRedo').onclick = redo;
   $('#bFind').onclick = openFind; $('#bQA').onclick = openQA;
